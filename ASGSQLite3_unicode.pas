@@ -226,6 +226,8 @@ type
   TOnData = procedure(Sender: TObject; Columns: integer; ColumnNames, ColumnValues: string) of object;
   TOnBusy = procedure(Sender: TObject; ObjectName: string; BusyCount: integer; var Cancel: boolean) of object;
   TOnQueryComplete = procedure(Sender: TObject) of object;
+  TASQLite3ExpressionFieldInfo = procedure(const aName: string;
+    var aType: TFieldType; var aSize: Integer) of object;
   TASQLite3NotifyEvent = procedure(Sender: TObject) of object;
 
   // structure for holding field information. It is used by GetTableInfo
@@ -381,6 +383,7 @@ type
     SQLite3_Bind_Null: function(hstatement: pointer; iCol: integer): integer; cdecl;
     SQLite3_Bind_Blob: function(hstatement: pointer; iCol: integer; buf: PAnsiChar; n: integer; DestroyPtr: Pointer): integer; cdecl;
     SQLite3_Bind_Int: function(hstatement: pointer; iCol: integer; n: integer): integer; cdecl;
+    SQLite3_Bind_Int64: function(hstatement: Pointer; iCol: Integer; n: Int64): Integer; cdecl;
     SQLite3_Bind_Double: function(hstatement: pointer; iCol: integer; d: double): integer; cdecl;
     SQLite3_Bind_Text: function(hstatement: pointer; iCol: integer; buf: pointer; n: integer; DestroyPtr: Pointer): integer; cdecl;
     SQLite3_Bind_Value: function(hstatement: pointer; iCol: integer; buf: pointer): integer; cdecl;
@@ -580,6 +583,7 @@ type
 //============================================================================== TASQLite3BaseQuery
   TASQLite3BaseQuery = class(TDataSet)
   private
+    fOnExpressionFieldInfo: TASQLite3ExpressionFieldInfo;
 //    FOrderBy : string;
     FParams: TParams;
     FTypeLess: boolean;
@@ -711,6 +715,8 @@ type
    {$ENDIF}
   public
     FOrderBy : string;
+    property OnExpressionFieldInfo: TASQLite3ExpressionFieldInfo
+      read fOnExpressionFieldInfo write fOnExpressionFieldInfo;
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
     procedure ExecSQL;
@@ -1451,6 +1457,8 @@ begin
       @SQLite3_Bind_Null := GetProcAddress(DLLHandle, 'sqlite3_bind_null');
       @SQLite3_Bind_Value := GetProcAddress(DLLHandle, 'sqlite3_bind_value');
       @SQLite3_Bind_Int := GetProcAddress(DLLHandle, 'sqlite3_bind_int');
+      @SQLite3_Bind_Int64 := GetProcAddress(DLLHandle, 'sqlite3_bind_int64');
+      if not Assigned(SQLite3_Bind_Int64) then raise AsgError.Create('DLL::sqlite3_bind_int64 not found');
       @SQLite3_Bind_Text := GetProcAddress(DLLHandle, 'sqlite3_bind_text');
       @SQLite3_Bind_Text16 := GetProcAddress(DLLHandle, 'sqlite3_bind_text16');
       @SQLite3_Bind_Parameter_Count := GetProcAddress(DLLHandle, 'sqlite3_bind_parameter_count');
@@ -1540,6 +1548,7 @@ begin
       @SQLite3_Bind_Null :=@_SQLite3_Bind_Null;
       @SQLite3_Bind_Value :=@_SQLite3_Bind_Value;
       @SQLite3_Bind_Int :=@_SQLite3_Bind_Int;
+      @SQLite3_Bind_Int64 := @_SQLite3_Bind_Int64;
       @SQLite3_Bind_Text :=@_SQLite3_Bind_Text;
       Result := true;
     {$ENDIF}
@@ -1579,24 +1588,28 @@ begin
            else begin
              if Params[i].DataType = ftInteger then
                 SQLite3_Bind_Int(p, b, Params[i].AsInteger)
+             else if Params[i].DataType = ftLargeInt then begin
+               if Params[i].IsNull then SQLite3_Bind_Null(p, b)
+               else SQLite3_Bind_Int64(p, b, Params[i].AsLargeInt);
+             end
              else if Params[i].DataType = ftFloat then
                 SQLite3_Bind_Double(p, b, Params[i].AsFloat)
              else if Params[i].DataType = ftCurrency then
                 SQLite3_Bind_Double(p, b, Params[i].AsFloat)
              else if Params[i].DataType = ftString then
-                   SQLite3_Bind_Text(p, b, PAnsiChar(Params[i].AsAnsiString), Length(Params[i].AsAnsiString), SQLITE_TRENT)
+                   SQLite3_Bind_Text16(p, b, PWideChar(Params[i].AsString), Length(Params[i].AsString) * SizeOf(WideChar), SQLITE_TRENT)
              else if Params[i].DataType = ftBoolean then
-                SQLite3_Bind_Text(p, b, PAnsiChar(Params[i].AsAnsiString), Length(Params[i].AsAnsiString), SQLITE_TRENT)
+                SQLite3_Bind_Text16(p, b, PWideChar(Params[i].AsString), Length(Params[i].AsString) * SizeOf(WideChar), SQLITE_TRENT)
              else if Params[i].DataType = ftWideString then
-                SQLite3_Bind_Text16(p, b, PWideChar(Params[i].Text), Params[i].GetDataSize, SQLITE_TRENT)
+                SQLite3_Bind_Text16(p, b, PWideChar(Params[i].Text), Length(Params[i].Text) * SizeOf(WideChar), SQLITE_TRENT)
              else if Params[i].DataType = ftDateTime then
-                SQLite3_Bind_Text(p, b, PAnsiChar(UTF8Encode(FormatDateTime('yyyy-mm-dd hh:nn:ss:zzz', Params[i].AsDateTime))), 23, SQLITE_TRENT)
+                SQLite3_Bind_Text(p, b, PAnsiChar(UTF8Encode(FormatDateTime('yyyy-mm-dd hh:nn:ss.zzz', Params[i].AsDateTime))), 23, SQLITE_TRENT)
              else if Params[i].DataType = ftTimeStamp then
-                SQLite3_Bind_Text(p, b, PAnsiChar(UTF8Encode(FormatDateTime('yyyy-mm-dd hh:nn:ss:zzz', Params[i].AsDateTime))), 23, SQLITE_TRENT)
+                SQLite3_Bind_Text(p, b, PAnsiChar(UTF8Encode(FormatDateTime('yyyy-mm-dd hh:nn:ss.zzz', Params[i].AsDateTime))), 23, SQLITE_TRENT)
              else if Params[i].DataType = ftDate then
                 SQLite3_Bind_Text(p, b, PAnsiChar(UTF8Encode(FormatDateTime('yyyy-mm-dd', Params[i].AsDateTime))), 10, SQLITE_TRENT)
              else if Params[i].DataType = ftTime then
-                SQLite3_Bind_Text(p, b, PAnsiChar(UTF8Encode(FormatDateTime('hh:nn:ss:zzz', Params[i].AsDateTime))), 10, SQLITE_TRENT)
+                SQLite3_Bind_Text(p, b, PAnsiChar(UTF8Encode(FormatDateTime('hh:nn:ss.zzz', Params[i].AsDateTime))), 12, SQLITE_TRENT)
              else if Params[i].DataType in [ftMemo,ftWideMemo, ftGraphic, ftBlob, ftVariant] then
                 SQLite3_Bind_Blob(p, b, PAnsiChar(Params[i].AsBlob), Params[i].GetDataSize, SQLITE_TRENT);
            end;
@@ -1648,6 +1661,10 @@ begin
              else begin
                if MyField.DataType = ftInteger then
                   SQLite3_Bind_Int(p, b, MyField.AsInteger)
+               else if MyField.DataType = ftLargeInt then begin
+                 if MyField.IsNull then SQLite3_Bind_Null(p, b)
+                 else SQLite3_Bind_Int64(p, b, MyField.AsLargeInt);
+               end
                else if MyField.DataType = ftFloat then begin
                   dbl := MyField.AsFloat;
                   SQLite3_Bind_Double(p, b, dbl)
@@ -1658,15 +1675,15 @@ begin
                else if MyField.DataType = ftBoolean then
                   SQLite3_Bind_Text(p, b, PAnsiChar(MyField.AsAnsiString), Length(MyField.AsAnsiString), SQLITE_TRENT)
                else if MyField.DataType = ftWideString then
-                  SQLite3_Bind_Text16(p, b, PWideChar(MyField.Text), Length(MyField.AsString), SQLITE_TRENT)
+                  SQLite3_Bind_Text16(p, b, PWideChar(MyField.Text), Length(MyField.Text) * SizeOf(WideChar), SQLITE_TRENT)
                else if MyField.DataType = ftDateTime then
-                  SQLite3_Bind_Text(p, b, PAnsiChar(UTF8Encode(FormatDateTime('yyyy-mm-dd hh:nn:ss:zzz', MyField.AsDateTime))), 23, SQLITE_TRENT)
+                  SQLite3_Bind_Text(p, b, PAnsiChar(UTF8Encode(FormatDateTime('yyyy-mm-dd hh:nn:ss.zzz', MyField.AsDateTime))), 23, SQLITE_TRENT)
                else if MyField.DataType = ftTimeStamp then
-                  SQLite3_Bind_Text(p, b, PAnsiChar(UTF8Encode(FormatDateTime('yyyy-mm-dd hh:nn:ss:zzz', MyField.AsDateTime))), 23, SQLITE_TRENT)
+                  SQLite3_Bind_Text(p, b, PAnsiChar(UTF8Encode(FormatDateTime('yyyy-mm-dd hh:nn:ss.zzz', MyField.AsDateTime))), 23, SQLITE_TRENT)
                else if MyField.DataType = ftDate then
                   SQLite3_Bind_Text(p, b, PAnsiChar(UTF8Encode(FormatDateTime('yyyy-mm-dd', MyField.AsDateTime))), 10, SQLITE_TRENT)
                else if MyField.DataType = ftTime then
-                  SQLite3_Bind_Text(p, b, PAnsiChar(UTF8Encode(FormatDateTime('hh:nn:ss:zzz', MyField.AsDateTime))), 10, SQLITE_TRENT)
+                  SQLite3_Bind_Text(p, b, PAnsiChar(UTF8Encode(FormatDateTime('hh:nn:ss.zzz', MyField.AsDateTime))), 12, SQLITE_TRENT)
                else if MyField.DataType in [ftWideMemo,ftMemo, ftGraphic, ftBlob, ftVariant] then
                   SQLite3_Bind_Blob(p, b, PAnsiChar(Fields[i].AsAnsiString), TBlobField(Fields[i]).BlobSize*2, SQLITE_TRENT);
            End;
@@ -1731,8 +1748,14 @@ begin
                           coltype := SQLite3_Column_decltype16(result, i);
                           //SQl: select max(CurID) from Items, sqlite3_column_decltype returns null.. it's probably SQLite bug
                           // better is to use max(CurID) as something from .... Aducom
-                          if coltype = nil then
-                            GetFieldInfo('string', FieldType, FieldLen, FieldDec, FEncoding) //OL
+                          if coltype = nil then begin
+                            GetFieldInfo('string', FieldType, FieldLen, FieldDec, FEncoding);
+                            // SQLite has no declared type/length for expressions.
+                            // A caller with schema information can supply it before
+                            // record buffers are allocated and values are copied.
+                            if Assigned(fOnExpressionFieldInfo) then
+                              fOnExpressionFieldInfo(colname, FieldType, FieldLen);
+                          end
                           else
                             GetFieldInfo(coltype, FieldType, FieldLen, FieldDec, FEncoding);
 
@@ -1949,24 +1972,28 @@ begin
        b := i + 1;
        if Params[i].DataType = ftInteger then
          SQLite3_Bind_Int(p, b, Params[i].AsInteger)
+       else if Params[i].DataType = ftLargeInt then begin
+         if Params[i].IsNull then SQLite3_Bind_Null(p, b)
+         else SQLite3_Bind_Int64(p, b, Params[i].AsLargeInt);
+       end
        else if Params[i].DataType = ftFloat then
          SQLite3_Bind_Double(p, b, Params[i].AsFloat)
        else if Params[i].DataType = ftCurrency then
          SQLite3_Bind_Double(p, b, Params[i].AsFloat)
        else if Params[i].DataType = ftString then
-         SQLite3_Bind_Text16(p, b, PWideChar(Params[i].AsString), Length(Params[i].AsString), SQLITE_TRENT)
+         SQLite3_Bind_Text16(p, b, PWideChar(Params[i].AsString), Length(Params[i].AsString) * SizeOf(WideChar), SQLITE_TRENT)
        else if Params[i].DataType = ftBoolean then
-         SQLite3_Bind_Text16(p, b, PWideChar(Params[i].AsString), Length(Params[i].AsString), SQLITE_TRENT)
+         SQLite3_Bind_Text16(p, b, PWideChar(Params[i].AsString), Length(Params[i].AsString) * SizeOf(WideChar), SQLITE_TRENT)
        else if Params[i].DataType = ftWideString then
-         SQLite3_Bind_Text16(p, b, PWideChar(Params[i].Text), Length(Params[i].AsString),SQLITE_TRENT)
+         SQLite3_Bind_Text16(p, b, PWideChar(Params[i].Text), Length(Params[i].Text) * SizeOf(WideChar),SQLITE_TRENT)
        else if Params[i].DataType = ftDateTime then
-         SQLite3_Bind_Text16(p, b, PAnsiChar(UTF8Encode(FormatDateTime('yyyy-mm-dd hh:nn:ss:zzz', Params[i].AsDateTime))), 23, SQLITE_TRENT)
+         SQLite3_Bind_Text16(p, b, PWideChar(FormatDateTime('yyyy-mm-dd hh:nn:ss.zzz', Params[i].AsDateTime)), 23 * SizeOf(WideChar), SQLITE_TRENT)
        else if Params[i].DataType = ftTimeStamp then
-         SQLite3_Bind_Text16(p, b, PAnsiChar(UTF8Encode(FormatDateTime('yyyy-mm-dd hh:nn:ss:zzz', Params[i].AsDateTime))), 23, SQLITE_TRENT)
+         SQLite3_Bind_Text16(p, b, PWideChar(FormatDateTime('yyyy-mm-dd hh:nn:ss.zzz', Params[i].AsDateTime)), 23 * SizeOf(WideChar), SQLITE_TRENT)
        else if Params[i].DataType = ftDate then
-         SQLite3_Bind_Text16(p, b, PAnsiChar(UTF8Encode(FormatDateTime('yyyy-mm-dd', Params[i].AsDateTime))), 10, SQLITE_TRENT)
+         SQLite3_Bind_Text16(p, b, PWideChar(FormatDateTime('yyyy-mm-dd', Params[i].AsDateTime)), 10 * SizeOf(WideChar), SQLITE_TRENT)
        else if Params[i].DataType = ftTime then
-         SQLite3_Bind_Text16(p, b, PAnsiChar(UTF8Encode(FormatDateTime('hh:nn:ss:zzz', Params[i].AsDateTime))), 10, SQLITE_TRENT)
+         SQLite3_Bind_Text16(p, b, PWideChar(FormatDateTime('hh:nn:ss.zzz', Params[i].AsDateTime)), 12 * SizeOf(WideChar), SQLITE_TRENT)
        else if Params[i].DataType in [ftWideMemo,ftMemo, ftGraphic, ftBlob, ftVariant] then
          SQLite3_Bind_Blob(p, b, PAnsiChar(Params[i].AsBlob), Params[i].GetDataSize, SQLITE_TRENT);
     end;
@@ -3457,7 +3484,7 @@ begin
   Result := 0;
   case FieldDefs.Items[FieldNo - 1].Datatype of
     ftString: Result := FieldDefs.Items[FieldNo - 1].Size + 1;
-    ftWideString: Result := (FieldDefs.Items[FieldNo - 1].Size + 2);
+    ftWideString: Result := (FieldDefs.Items[FieldNo - 1].Size + 1) * SizeOf(WideChar);
     ftInteger, ftSmallInt, ftDate, ftTime: Result := 12;
     ftDateTime: Result := 20;
     ftTimeStamp: inc(Result, 23);
@@ -3482,7 +3509,7 @@ begin
 
   case FieldDefs.Items[FieldNo - 1].Datatype of
     ftString: Result := FieldDefs.Items[FieldNo - 1].Size + 1 ;  // GPA - Warning UTF-8 length can be potentially >  length
-    ftWideString: Result := (FieldDefs.Items[FieldNo - 1].Size) +  2 ;
+    ftWideString: Result := (FieldDefs.Items[FieldNo - 1].Size + 1) * SizeOf(WideChar);
     ftInteger, ftSmallInt, ftDate, ftTime: Inc(Result, sizeof(integer));
     ftDateTime: Inc(Result, sizeof(TDateTime));
     ftTimeStamp: inc(Result, Sizeof(TTimeStamp));
@@ -3507,7 +3534,7 @@ begin
   Result := 0;
   case Field.DataType of
     ftString: Result := Field.Size + 1;
-    ftWideString: Result := Field.Size + 2;
+    ftWideString: Result := (Field.Size + 1) * SizeOf(WideChar);
     ftInteger, ftSmallInt, ftDate, ftTime: Inc(Result, sizeof(integer));
     ftDateTime: Inc(Result, sizeof(TDateTime));
     ftFloat, ftBCD, ftCurrency: Inc(Result, sizeof(double));
@@ -4098,18 +4125,13 @@ begin
       if (Assigned(DestBuffer)) and (Assigned(SrcBuffer)) then begin
         Move((SrcBuffer + GetFieldOffset(Field.FieldNo))^, DestBuffer^, GetFieldSize(Field.FieldNo));
         if Field.DataType = ftWideString then begin
-           MyWideBuf := PWideChar(DestBuffer);
-           _len := Field.Size*2+2;
-           Move(MyWideBuf[1], DestBuffer^, _len);
-
+          PWideChar(DestBuffer)[Field.Size] := #0;
         end else if Field.DataType = ftString then begin // GPA
            MyBuf := PAnsiChar(DestBuffer);
            Move(MyBuf[1], DestBuffer^, Length(MyBuf));
            PAnsiChar(PAnsiChar(DestBuffer) + GetFieldSize(Field.FieldNo))^ := #0; // dev
         end;
-        if Field.DataType <> ftWideString then
-           Result := not isNullSrc(SrcBuffer, Field.fieldNo) //Null marker
-        else Result := true;
+        Result := not isNullSrc(SrcBuffer, Field.FieldNo);
         exit;
       end;
       if Assigned(SrcBuffer) then
@@ -4161,7 +4183,10 @@ begin
       setNullSrc(DestBuffer, Field.FieldNo, false);
       if Field.DataType = ftWideString then begin
           MyWBuf := PWideChar(SourceBuffer);
-          Move(MyWBuf[1], (DestBuffer + GetFieldOffset(Field.FieldNo))^, Field.Size+2) // GPA - Warning UTF-8 length can be potentially >  length
+          if Length(MyWBuf) > Field.Size then SetLength(MyWBuf, Field.Size);
+          if Length(MyWBuf) > 0 then
+            Move(PWideChar(MyWBuf)^, (DestBuffer + GetFieldOffset(Field.FieldNo))^, Length(MyWBuf) * SizeOf(WideChar));
+          PWideChar(DestBuffer + GetFieldOffset(Field.FieldNo))[Length(MyWBuf)] := #0; // GPA - Warning UTF-8 length can be potentially >  length
       end else if Field.DataType = ftString then
         Begin // GPA
           MyBuf := PChar(SourceBuffer);
@@ -4347,6 +4372,10 @@ end;
 
 function TASQLite3BaseQuery.SetQueryParams(InStr: string): string;
 var
+  l_blob: TBlobData;
+  l_data: PAnsiChar;
+  l_hex: string;
+  j: Integer;
   i                 : integer;
   TempParam         : string;
   ThisDateFormat    : string;
@@ -4371,7 +4400,7 @@ begin
     if (FParams.Items[i].DataType <> ftBlob) and
       (FParams.Items[i].DataType <> ftGraphic) then begin
       TempParam := Fparams.Items[i].AsString;
-      if (TempParam = '') and (FParams.Items[i].bound) then begin
+      if FParams[i].IsNull then begin
         InStr := StringReplace(Instr, '?', 'NULL', []);
       end
       else begin
@@ -4385,13 +4414,24 @@ begin
           ftDateTime: begin
                   TempParam := QuotedStr(FormatDateTime(ThisDateFormat, Fparams[i].AsDateTime));
           end;
-          ftFloat:    begin // solve decimal point comma isue as reported by jaime
-                  if {$IFDEF ASQLite_XEPLUS}FormatSettings.{$ENDIF}DecimalSeparator <> '.' then
-                     TempParam := StringReplace(Fparams[i].AsString, {$IFDEF ASQLite_XEPLUS}FormatSettings.{$ENDIF}DecimalSeparator, '.',[rfReplaceAll]);
+          ftFloat: begin
+            // Seventeen significant digits round-trip a binary64 parameter.
+            // TParam.AsString uses fewer digits and changes boundary values.
+            TempParam := FloatToStrF(FParams[i].AsFloat, ffGeneral, 17, 0);
+            // Preserve REAL affinity even when the value is an exact integer.
+            if (Pos('.', TempParam) = 0) and (Pos('E', UpperCase(TempParam)) = 0) and
+               (Pos({$IFDEF ASQLite_XEPLUS}FormatSettings.{$ENDIF}DecimalSeparator, TempParam) = 0) then
+              TempParam := TempParam + '.0';
+            if {$IFDEF ASQLite_XEPLUS}FormatSettings.{$ENDIF}DecimalSeparator <> '.' then
+              TempParam := StringReplace(TempParam, {$IFDEF ASQLite_XEPLUS}FormatSettings.{$ENDIF}DecimalSeparator, '.', [rfReplaceAll]);
           end;
-          ftFMTBcd: ; // do not quote these types!
+          ftFMTBcd, ftCurrency, ftBCD: begin
+            // Decimal parameter text follows the locale; SQLite SQL does not.
+            // Keep its exact decimal digits instead of converting via Double.
+            if {$IFDEF ASQLite_XEPLUS}FormatSettings.{$ENDIF}DecimalSeparator <> '.' then
+              TempParam := StringReplace(TempParam, {$IFDEF ASQLite_XEPLUS}FormatSettings.{$ENDIF}DecimalSeparator, '.', [rfReplaceAll]);
+          end;
           ftSmallint, ftInteger, ftWord,
-          ftCurrency, ftBCD,
           ftAutoInc, ftLargeint: // do not default quote these types!
         else
           // all other types will be quoted
@@ -4402,7 +4442,17 @@ begin
       end;
     end else begin                      // BLOB !!
         //Here we'll replace legitimate '?' AnsiCharacters with an unprintable AnsiCharacter
-      InStr := StringReplace(Instr, '?', #2, [rfIgnoreCase]);
+      if FParams[i].IsNull then
+        l_hex := 'NULL'
+      else begin
+        l_blob := FParams[i].AsBlob;
+        l_data := PAnsiChar(l_blob);
+        l_hex := 'X''';
+        for j := 0 to Length(l_blob) - 1 do
+          l_hex := l_hex + IntToHex(Ord(l_data[j]), 2);
+        l_hex := l_hex + '''';
+      end;
+      InStr := StringReplace(InStr, '?', l_hex, []);
     end;
   end;
     //Here we'll restore legitimate '?' AnsiCharacters
