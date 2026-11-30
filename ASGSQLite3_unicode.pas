@@ -1,7 +1,7 @@
 // To enable debugging remove the dot. Do NOT forget to re-insert before
 // deploying to production since this feature will slow down this component
 // significantly
-{.$DEFINE DEBUG_ENABLED} // Enables Debug information
+{$DEFINE DEBUG_ENABLED} // Enables Debug information
  {.$DEFINE DEBUG_VERY_LOUD}
  {.$DEFINE DEBUG_LOUD}
 
@@ -1663,7 +1663,7 @@ begin
                   SQLite3_Bind_Int(p, b, MyField.AsInteger)
                else if MyField.DataType = ftLargeInt then begin
                  if MyField.IsNull then SQLite3_Bind_Null(p, b)
-                 else SQLite3_Bind_Int64(p, b, MyField.AsLargeInt);
+                 else SQLite3_Bind_Int64(p, b, TLargeintField(MyField).AsLargeInt);
                end
                else if MyField.DataType = ftFloat then begin
                   dbl := MyField.AsFloat;
