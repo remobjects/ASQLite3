@@ -1,7 +1,7 @@
 // To enable debugging remove the dot. Do NOT forget to re-insert before
 // deploying to production since this feature will slow down this component
 // significantly
-{$DEFINE DEBUG_ENABLED} // Enables Debug information
+{.$DEFINE DEBUG_ENABLED} // Enables Debug information
  {.$DEFINE DEBUG_VERY_LOUD}
  {.$DEFINE DEBUG_LOUD}
 
