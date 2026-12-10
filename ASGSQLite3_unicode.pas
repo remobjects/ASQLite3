@@ -358,7 +358,7 @@ type
     SQLite3_FreeTable: procedure(Table: PAnsiChar); cdecl;
     SQLite3_FreeMem: procedure(P: PAnsiChar); cdecl;
     SQLite3_Complete16: function(P: PWideChar): boolean; cdecl;
-    SQLite3_LastInsertRow: function(db: Pointer): integer; cdecl;
+    SQLite3_LastInsertRow: function(db: Pointer): Int64; cdecl;
     SQLite3_Cancel: procedure(db: Pointer); cdecl;
     SQLite3_BusyHandler: procedure(db: Pointer; CallbackPtr: Pointer; Sender: TObject); cdecl;
     SQLite3_BusyTimeout: procedure(db: Pointer; TimeOut: integer); cdecl;
@@ -511,7 +511,7 @@ type
   protected
     Data: TList;
     BookMark: TList;
-    RowId: TList;
+    RowId: array of Int64;
     FLastBookmark: integer;
     FBufSize: integer;
     FDataSet: TASQLite3BaseQuery;
@@ -520,14 +520,14 @@ type
     destructor Destroy; override;
     procedure FreeBlobs;
     procedure SetBufSize(TheSize: integer);
-    procedure Add(TheBuffer: PByte; TheRowId: integer);
-    procedure Insert(Index: integer; TheBuffer: Pointer; TheRowId: integer);
+    procedure Add(TheBuffer: PByte; TheRowId: Int64);
+    procedure Insert(Index: integer; TheBuffer: Pointer; TheRowId: Int64);
     procedure Delete(Index: integer);
     function GetData(Index: integer): Pointer;
     function Count: integer;
     function IndexOf(TheBookMark: pointer): integer;
     function GetBookmark(Index: integer): integer;
-    function GetRowId(Index: integer): integer;
+    function GetRowId(Index: integer): Int64;
   end;
 
 //============================================================================== TASQLite3UpdateSQL
@@ -609,10 +609,10 @@ type
     FStartResult: integer;
     FUniDir : boolean;
     FStatement : pointer;
-    CurrentRowId: integer;
+    CurrentRowId: Int64;
     SQLStr: string;
     ResultStr: PByte;
-    RowId : integer;
+    RowId : Int64;
     RowIdCol : integer;
     DetailList: TList;
     procedure SetSQL(const Value: TStrings);
@@ -730,7 +730,7 @@ type
     procedure SQLiteMasterChanged(const AIsNull: Boolean); virtual;
     function GetFieldData(Field: TField;{$IFDEF ASQLite_XE4PLUS}var{$ENDIF} Buffer: Dataset_TValueBuffer): boolean; override;
     function GetFieldData(FieldNo: integer;{$IFDEF ASQLite_XE4PLUS}var{$ENDIF} Buffer: Dataset_TValueBuffer): boolean; override; // 20040225
-    function GetLastInsertRow: integer;
+    function GetLastInsertRow: Int64;
     function CompareBookmarks(Bookmark1, Bookmark2: TBookmark): Integer; override; //MS
     function CreateBlobStream(Field: TField; Mode: TBlobStreamMode): TStream; override;
     function Locate(const KeyFields: string; const KeyValues: variant; Options: TLocateOptions): boolean; override;
@@ -992,13 +992,15 @@ begin
       FieldType := ftTimeStamp;
       FieldLen := 12;
     end
-    else if (vt = 'integer') or
-            (vt = 'int') or
-            (vt = 'tinyint') or
-            (vt = 'smallint') or
-            (vt = 'mediumint') or
-            (vt = 'int8') or
-            (vt = 'int2')  then
+    // SQLite INTEGER storage is signed 64-bit, including its wide aliases.
+    else if (vt = 'integer') or (vt = 'int') or
+            (vt = 'bigint') or (vt = 'int8') then
+    begin
+      FieldType := ftLargeInt;
+      FieldLen := 20;
+    end
+    else if (vt = 'tinyint') or (vt = 'smallint') or
+            (vt = 'mediumint') or (vt = 'int2') then
     begin
       FieldType := ftInteger;
       FieldLen := 12;
@@ -1179,7 +1181,7 @@ begin
   DebugEnter('TFResult.Create');
   Data := TList.Create;
   Bookmark := TList.Create;
-  RowId := TList.Create;
+  SetLength(RowId, 0);
   FDataSet := TheDataset;
   FLastBookmark := -1;                  // 2004-14-09 (rps) 0 -> -1 (otherwise insert in an empty table gives index out of range)
   DebugLeave('TFResult.Create');
@@ -1206,10 +1208,7 @@ begin
     Bookmark := nil;
   end;
 
-  if Assigned(RowId) then begin
-    RowId.Free;
-    RowId := nil;
-  end;
+  SetLength(RowId, 0);
 
   DebugLeave('TFResult.Destroy');
 end;
@@ -1245,7 +1244,7 @@ end;
 // Adds a row of data to the resultset.
 //==============================================================================
 
-procedure TFResult.Add(TheBuffer: PByte; TheRowId: integer);
+procedure TFResult.Add(TheBuffer: PByte; TheRowId: Int64);
 var
   ptr               : PAnsiChar;
 //  i:   integer;
@@ -1258,10 +1257,8 @@ begin
   move(TheBuffer^, ptr^, FBufSize);
   Data.Add(Ptr);
   Bookmark.Add(Pointer(FLastBookMark));
-  if TheRowId >= 0 then
-    RowId.Add(Pointer(TheRowId))
-  else
-    RowId.Add(Pointer(RowId.Count));
+  SetLength(RowId, Length(RowId) + 1);
+  RowId[High(RowId)] := TheRowId;
 {$IFDEF DEBUG_VERY_LOUD}
   DebugLeave('TFResult.Add');
 {$ENDIF}
@@ -1271,8 +1268,9 @@ end;
 // Inserts a row of date into the resultset
 //==============================================================================
 
-procedure TFResult.Insert(Index: integer; TheBuffer: pointer; TheRowId: integer);
+procedure TFResult.Insert(Index: integer; TheBuffer: pointer; TheRowId: Int64);
 var
+  l_index: Integer;
   ptr               : Pointer;
 begin
   DebugEnter('TFResult.Insert');
@@ -1282,11 +1280,15 @@ begin
   if Data.Count < Index then begin
     Data.Add(Ptr);
     Bookmark.Add(Pointer(FLastBookMark));
-    RowId.Add(Pointer(TheRowId));
+    SetLength(RowId, Length(RowId) + 1);
+    RowId[High(RowId)] := TheRowId;
   end else begin
     Data.Insert(Index, Ptr);
     Bookmark.Insert(Index, Pointer(FLastBookMark));
-    RowId.Insert(Index, Pointer(TheRowId));
+    SetLength(RowId, Length(RowId) + 1);
+    for l_index := High(RowId) downto Index + 1 do
+      RowId[l_index] := RowId[l_index - 1];
+    RowId[Index] := TheRowId;
   end;
   DebugLeave('TFResult.Insert');
 end;
@@ -1297,6 +1299,7 @@ end;
 
 procedure TFResult.Delete(Index: integer);
 var
+  l_index: Integer;
   ptr               : pointer;
 begin
   DebugEnter('TFResult.Delete');
@@ -1307,7 +1310,9 @@ begin
       FreeMem(ptr, FBufSize);
     Data.Delete(Index);
     Bookmark.Delete(Index);
-    Rowid.Delete(Index);
+    for l_index := Index to High(RowId) - 1 do
+      RowId[l_index] := RowId[l_index + 1];
+    SetLength(RowId, Length(RowId) - 1);
   end;
   DebugLeave('TFResult.Delete');
 end;
@@ -1336,13 +1341,13 @@ begin
   DebugLeave('TFResult.GetBookmark');
 end;
 
-function TFResult.GetRowId(Index: integer): integer;
+function TFResult.GetRowId(Index: integer): Int64;
 begin
   DebugEnter('TFResult.GetRowId');
-  if (Index < 0) or (Index >= RowId.Count) then
+  if (Index < 0) or (Index >= Length(RowId)) then
     GetRowId := -1
   else
-    GetRowId := integer(RowId.Items[Index]);
+    GetRowId := RowId[Index];
   DebugLeave('TFResult.GetRowId');
 end;
 
@@ -1813,7 +1818,7 @@ begin
     if RV = SQLITE_ROW then begin
       for i := 0 to SQLite3_Column_count(theStatement) - 1 do begin
         if i = RowIdCol then begin // just save rowid
-          RowId := SQLite3_Column_int(theStatement, i);
+          RowId := SQLite3_Column_int64(theStatement, i);
         end
         else begin
           nativeColType := SQLite3_column_type(theStatement, i);
@@ -3102,6 +3107,7 @@ end;
 
 procedure TASQLite3BaseQuery.UnpackBuffer(Buffer: PChar; FieldType: TFieldType; var RetBuffer : TConvertBuffer);
 var
+  l_integer: Int64;
   TempInt           : integer;
   TempDouble        : double;
   TempBool          : wordbool;
@@ -3118,6 +3124,12 @@ begin
         DebugLeave('TASQLite3BaseQuery.UnpackBuffer');
 {$ENDIF}
         exit;
+      end;
+    ftLargeInt:
+      begin
+        if Buffer^ = #0 then l_integer := 0
+        else l_integer := StrToInt64(String(Buffer));
+        Move(l_integer, RetBuffer, SizeOf(l_integer));
       end;
     ftInteger, ftSmallInt:
       begin
@@ -3485,6 +3497,7 @@ begin
   case FieldDefs.Items[FieldNo - 1].Datatype of
     ftString: Result := FieldDefs.Items[FieldNo - 1].Size + 1;
     ftWideString: Result := (FieldDefs.Items[FieldNo - 1].Size + 1) * SizeOf(WideChar);
+    ftLargeInt: Result := 24;
     ftInteger, ftSmallInt, ftDate, ftTime: Result := 12;
     ftDateTime: Result := 20;
     ftTimeStamp: inc(Result, 23);
@@ -3510,6 +3523,7 @@ begin
   case FieldDefs.Items[FieldNo - 1].Datatype of
     ftString: Result := FieldDefs.Items[FieldNo - 1].Size + 1 ;  // GPA - Warning UTF-8 length can be potentially >  length
     ftWideString: Result := (FieldDefs.Items[FieldNo - 1].Size + 1) * SizeOf(WideChar);
+    ftLargeInt: Inc(Result, SizeOf(Int64));
     ftInteger, ftSmallInt, ftDate, ftTime: Inc(Result, sizeof(integer));
     ftDateTime: Inc(Result, sizeof(TDateTime));
     ftTimeStamp: inc(Result, Sizeof(TTimeStamp));
@@ -3535,6 +3549,7 @@ begin
   case Field.DataType of
     ftString: Result := Field.Size + 1;
     ftWideString: Result := (Field.Size + 1) * SizeOf(WideChar);
+    ftLargeInt: Inc(Result, SizeOf(Int64));
     ftInteger, ftSmallInt, ftDate, ftTime: Inc(Result, sizeof(integer));
     ftDateTime: Inc(Result, sizeof(TDateTime));
     ftFloat, ftBCD, ftCurrency: Inc(Result, sizeof(double));
@@ -4061,6 +4076,7 @@ begin
         ftBoolean: pBoolean(lBuffer + GetFieldOffset(i + 1))^ := false;
         ftFloat: pFloat(lBuffer + GetFieldOffset(i + 1))^ := 0;
         ftSmallInt: pSmallInt(lBuffer + GetFieldOffset(i + 1))^ := 0;
+        ftLargeInt: PInt64(lBuffer + GetFieldOffset(i + 1))^ := 0;
         ftInteger: pInteger(lBuffer + GetFieldOffset(i + 1))^ := integer(nil);
         ftCurrency: pFloat(lBuffer + GetFieldOffset(i + 1))^ := 0;
         ftDate:
@@ -4245,7 +4261,7 @@ begin
   DebugLeave('TASQLite3BaseQuery.InternalLast');
 end;
 
-function TASQLite3BaseQuery.GetLastInsertRow: integer;
+function TASQLite3BaseQuery.GetLastInsertRow: Int64;
 begin
   if Assigned(Connection) then
     result := Connection.SQLite3_LastInsertRow(Connection.DBHandle)
@@ -5230,7 +5246,7 @@ begin
               end;
           end;
 
-        if (FPrimaryAutoInc) and (FieldDefs[0].DataType = ftInteger) then begin
+        if (FPrimaryAutoInc) and (FieldDefs[0].DataType in [ftInteger, ftLargeInt]) then begin
           SQLStr := SQLStr + 'null,';
           n := 1;                                                               // aducom
         end else begin                                                          // aducom
@@ -5255,7 +5271,7 @@ begin
         Connection.SQLite3_ExecSQL(SQLStr, Fields);
         if FPrimaryAutoInc then
 //          if FieldDefs[0].DataType = ftInteger then
-            FieldByName(FieldList[0].FieldName).AsInteger := Connection.SQLite3_LastInsertRow(Connection.DBHandle);
+            FieldByName(FieldList[0].FieldName).Value := Connection.SQLite3_LastInsertRow(Connection.DBHandle);
         if FResult.Count = 0 then
           Inc(FCurRec);
         inherited InternalPost; // rework internals
