@@ -1924,7 +1924,15 @@ begin
               else begin // DI
                 pWideData := SQLite3_Column_Text16(theStatement, i);
                 if pWideData = nil then pWideData := '';
-                UnpackBuffer(pWideData, FieldDefs[i].DataType, ConvertBuf);
+                // Numeric buffers must use the original SQLite binary value.
+                // A text round trip discards significant binary64 digits.
+                if (FieldDefs[i].DataType in [ftFloat, ftBCD, ftCurrency]) and
+                  (nativeColType in [SQLITE_FLOAT, SQLITE_INTEGER]) then begin
+                  doubleData := SQLite3_Column_double(theStatement, i);
+                  Move(doubleData, ConvertBuf, SizeOf(doubleData));
+                end
+                else
+                  UnpackBuffer(pWideData, FieldDefs[i].DataType, ConvertBuf);
                 Move(convertbuf, (ResultStr + GetFieldOffset(i + 1))^, GetFieldSize(i + 1)+1);
               end;
             end;

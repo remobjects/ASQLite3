@@ -1857,9 +1857,13 @@ begin
 end;
 
 function TASQLite3DB.SQLite3_GetNextResult(DB: Pointer; TheStatement: pointer; Sender: TObject) : pointer;
+const
+  c_sqliteInteger = 1;
+  c_sqliteFloat = 2;
 var
   i : integer;
   RV: Integer;
+  l_number: Double;
   mv: Integer;
   convertbuf: TConvertBuffer;
   pData: PAnsiChar;
@@ -1926,7 +1930,14 @@ begin
               end; // DI
               else // DI
               begin // DI
-                UnpackBuffer(pData, FieldDefs[i].DataType, ConvertBuf);
+                // Preserve the original SQLite binary64 numeric buffer.
+                if (FieldDefs[i].DataType in [ftFloat, ftBCD, ftCurrency]) and
+                  (SQLite3_column_type(theStatement, i) in [c_sqliteFloat, c_sqliteInteger]) then begin
+                  l_number := SQLite3_Column_double(theStatement, i);
+                  Move(l_number, ConvertBuf, SizeOf(l_number));
+                end
+                else
+                  UnpackBuffer(pData, FieldDefs[i].DataType, ConvertBuf);
                 Move(convertbuf, (ResultStr + GetFieldOffset(i + 1))^, GetFieldSize(i + 1)+1);
               end;
             end;
