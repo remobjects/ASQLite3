@@ -3135,8 +3135,7 @@ begin
       end;
     ftLargeInt:
       begin
-        if Buffer^ = #0 then l_integer := 0
-        else l_integer := StrToInt64(String(Buffer));
+        if not TryStrToInt64(String(Buffer), l_integer) then l_integer := 0;
         Move(l_integer, RetBuffer, SizeOf(l_integer));
       end;
     ftInteger, ftSmallInt:
